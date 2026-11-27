@@ -407,6 +407,13 @@ textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; 
   <h1>Info</h1>
   <div id="info-body" class="kvs"></div>
   <section class="section">
+    <h3>Bei einer Seite anmelden</h3>
+    <p class="hint">Für Medien mit Mitgliedschaft: Öffnet die Seite in der Browser-Ansicht der App. Dort einmal anmelden und die Ansicht schliessen. Ob die Anmeldung beim späteren Speichern erhalten bleibt, hängt vom Gerät ab und muss ausprobiert werden.</p>
+    <input type="text" id="login-url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" value="https://www.republik.ch/anmelden">
+    <div class="row"><button id="login-open">In Browser-Ansicht öffnen</button></div>
+    <div id="login-status" class="status" hidden></div>
+  </section>
+  <section class="section">
     <h3>Protokoll</h3>
     <pre id="log" class="log"></pre>
     <div class="row"><button id="log-copy">Protokoll kopieren</button></div>
@@ -1049,21 +1056,51 @@ const Net = (function () {
   const PROBE = '(' + function () {
     if (window.__oaProbe) return;
     window.__oaProbe = 1;
-    var n = 0;
-    var timer = setInterval(function () {
-      n++;
+    var n = 0, readyAt = -1, lastLen = -1, stable = 0, firstLen = -1, steps = 0;
+    var HINTS = /mitglied werden|jetzt anmelden|zum weiterlesen|weiterlesen|abonnier|paywall|nur für mitglieder|für mitglieder|bezahlschranke|dieser artikel ist/i;
+    function snap() {
       var d = document;
-      var title = d.title || '';
       var text = d.body ? (d.body.innerText || '') : '';
+      var title = d.title || '';
       var challenge = /just a moment|einen moment|un instant|attention required|checking your browser/i.test(title) ||
         !!d.querySelector('#challenge-running, #challenge-form, #cf-challenge-running, .cf-turnstile, #challenge-stage');
-      var ready = d.readyState === 'complete' && !challenge && text.length > 300;
-      if (ready || n > 240) {
-        clearInterval(timer);
-        try {
-          window.mobileApp.postMessage({ detail: { oa: 1, ok: ready, title: title, url: location.href, html: '<!doctype html>' + d.documentElement.outerHTML } });
-        } catch (e) { /* kein Rückkanal */ }
+      return { d: d, text: text, title: title, challenge: challenge };
+    }
+    function send(ok, s) {
+      var d = s.d, h = [], seen = {}, re = new RegExp(HINTS.source, 'gi'), m;
+      while ((m = re.exec(s.text)) && h.length < 5) {
+        var k = m[0].toLowerCase();
+        if (seen[k]) continue;
+        seen[k] = 1;
+        h.push(s.text.slice(Math.max(0, m.index - 30), m.index + 50).replace(/\s+/g, ' '));
       }
+      var diag = {
+        first: firstLen, last: s.text.length, steps: steps, ms: n * 500,
+        height: d.documentElement.scrollHeight, hints: h,
+        tail: s.text.slice(-140).replace(/\s+/g, ' ')
+      };
+      try { window.scrollTo(0, 0); } catch (e) { /* egal */ }
+      try {
+        window.mobileApp.postMessage({ detail: { oa: 1, ok: ok, title: s.title, url: location.href, html: '<!doctype html>' + d.documentElement.outerHTML, diag: diag } });
+      } catch (e) { /* kein Rückkanal */ }
+    }
+    var timer = setInterval(function () {
+      n++;
+      var s = snap();
+      var loaded = document.readyState === 'complete' && !s.challenge && s.text.length > 300;
+      if (loaded && readyAt < 0) { readyAt = n; firstLen = s.text.length; }
+      if (loaded) {
+        // schrittweise nach unten scrollen, damit nachladende Abschnitte erscheinen
+        var h = window.innerHeight || 800;
+        var bottom = (window.scrollY || 0) + h >= document.documentElement.scrollHeight - 8;
+        if (!bottom) { window.scrollBy(0, Math.round(h * 0.8)); steps++; stable = 0; }
+        else if (s.text.length === lastLen) stable++;
+        else stable = 0;
+        lastLen = s.text.length;
+        // fertig: unten angekommen und der Text hat sich 3 s lang nicht mehr verändert
+        if (stable >= 6 || n - readyAt > 100) { clearInterval(timer); send(true, s); return; }
+      }
+      if (n > 240) { clearInterval(timer); send(false, s); }
     }, 500);
   } + ')();';
 
@@ -1097,7 +1134,7 @@ const Net = (function () {
           if (!d || !d.oa) return;
           if (!d.ok) return finish(reject, new Error('Die Seite hat die Browser-Prüfung nicht bestanden oder zu lange gebraucht.'), true);
           if (typeof d.html !== 'string' || d.html.length > MAX_HTML) return finish(reject, new Error('Die Seite ist zu gross.'), true);
-          finish(resolve, { html: d.html, url: d.url || url }, true);
+          finish(resolve, { html: d.html, url: d.url || url, diag: d.diag || null }, true);
         }));
         handles.push(await p.addListener('browserPageLoaded', function () {
           if (onState) onState('loaded');
@@ -2035,7 +2072,7 @@ if (typeof module !== 'undefined') module.exports = Backup;
 (function () {
   'use strict';
 
-  var VERSION = '0.6.2';
+  var VERSION = '0.6.3';
 
   /* ---------- Hilfen ---------- */
   var logLines = [];
@@ -2347,6 +2384,12 @@ if (typeof module !== 'undefined') module.exports = Backup;
       setStatus('Die Seite verlangt eine Browser-Prüfung. Sie wird jetzt in einer Browser-Ansicht geöffnet; bitte kurz warten …', 'busy');
       page = await Net.getTextViaBrowser(url, function (st) { log('Browser-Ansicht: ' + st); });
       log('Browser-Ansicht lieferte ' + page.html.length + ' Zeichen von ' + page.url);
+      if (page.diag) {
+        var dg = page.diag;
+        log('Browser-Ansicht: Text ' + dg.first + ' → ' + dg.last + ' Zeichen, ' + dg.steps + ' Bildschirme gescrollt, ' + Math.round(dg.ms / 100) / 10 + ' s, Seitenhöhe ' + dg.height);
+        log('Browser-Ansicht: Seitenende: «' + dg.tail + '»');
+        if (dg.hints && dg.hints.length) log('Browser-Ansicht: Hinweise auf Bezahlschranke/Anmeldung: ' + dg.hints.join(' | '));
+      }
     }
     var finalKey = normalizeUrl(page.url || url);
     if (finalKey !== key) {
@@ -2997,6 +3040,23 @@ if (typeof module !== 'undefined') module.exports = Backup;
   $('backup-back').addEventListener('click', function () { history.back(); });
 
   /* ---------- Info ---------- */
+  $('login-open').addEventListener('click', async function () {
+    var st = $('login-status');
+    var u = extractUrl($('login-url').value);
+    st.hidden = false;
+    if (!u) { st.className = 'status warn'; st.textContent = 'Das ist kein gültiger Link.'; return; }
+    if (!Net.browserAvailable()) { st.className = 'status bad'; st.textContent = 'Die Browser-Ansicht ist nicht verfügbar (' + Net.browserState() + ').'; return; }
+    try {
+      var P = window.Capacitor.Plugins;
+      var pl = P.InAppBrowser || P.CapgoInAppBrowser;
+      await pl.openWebView({ url: u });
+      log('Browser-Ansicht zum Anmelden geöffnet: ' + u);
+      st.className = 'status'; st.textContent = 'Geöffnet. Melde Dich an und schliesse die Ansicht danach.';
+    } catch (e) {
+      st.className = 'status bad'; st.textContent = 'Konnte nicht geöffnet werden: ' + ((e && e.message) || e);
+    }
+  });
+
   async function renderInfo() {
     var st = await Store.stats();
     var box = $('info-body');
