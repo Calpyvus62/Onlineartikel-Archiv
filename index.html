@@ -1079,7 +1079,6 @@ const Net = (function () {
         height: d.documentElement.scrollHeight, hints: h,
         tail: s.text.slice(-140).replace(/\s+/g, ' ')
       };
-      try { window.scrollTo(0, 0); } catch (e) { /* egal */ }
       try {
         window.mobileApp.postMessage({ detail: { oa: 1, ok: ok, title: s.title, url: location.href, html: '<!doctype html>' + d.documentElement.outerHTML, diag: diag } });
       } catch (e) { /* kein Rückkanal */ }
@@ -1090,15 +1089,10 @@ const Net = (function () {
       var loaded = document.readyState === 'complete' && !s.challenge && s.text.length > 300;
       if (loaded && readyAt < 0) { readyAt = n; firstLen = s.text.length; }
       if (loaded) {
-        // schrittweise nach unten scrollen, damit nachladende Abschnitte erscheinen
-        var h = window.innerHeight || 800;
-        var bottom = (window.scrollY || 0) + h >= document.documentElement.scrollHeight - 8;
-        if (!bottom) { window.scrollBy(0, Math.round(h * 0.8)); steps++; stable = 0; }
-        else if (s.text.length === lastLen) stable++;
-        else stable = 0;
+        // fertig, sobald der Text sich 1,5 s lang nicht mehr verändert hat (kein Scrollen)
+        if (s.text.length === lastLen) stable++; else stable = 0;
         lastLen = s.text.length;
-        // fertig: unten angekommen und der Text hat sich 3 s lang nicht mehr verändert
-        if (stable >= 6 || n - readyAt > 100) { clearInterval(timer); send(true, s); return; }
+        if (stable >= 3 || n - readyAt > 60) { clearInterval(timer); send(true, s); return; }
       }
       if (n > 240) { clearInterval(timer); send(false, s); }
     }, 500);
@@ -2072,7 +2066,7 @@ if (typeof module !== 'undefined') module.exports = Backup;
 (function () {
   'use strict';
 
-  var VERSION = '0.6.3';
+  var VERSION = '0.6.4';
 
   /* ---------- Hilfen ---------- */
   var logLines = [];
@@ -2386,7 +2380,7 @@ if (typeof module !== 'undefined') module.exports = Backup;
       log('Browser-Ansicht lieferte ' + page.html.length + ' Zeichen von ' + page.url);
       if (page.diag) {
         var dg = page.diag;
-        log('Browser-Ansicht: Text ' + dg.first + ' → ' + dg.last + ' Zeichen, ' + dg.steps + ' Bildschirme gescrollt, ' + Math.round(dg.ms / 100) / 10 + ' s, Seitenhöhe ' + dg.height);
+        log('Browser-Ansicht: Text ' + dg.first + ' → ' + dg.last + ' Zeichen, ' + Math.round(dg.ms / 100) / 10 + ' s, Seitenhöhe ' + dg.height);
         log('Browser-Ansicht: Seitenende: «' + dg.tail + '»');
         if (dg.hints && dg.hints.length) log('Browser-Ansicht: Hinweise auf Bezahlschranke/Anmeldung: ' + dg.hints.join(' | '));
       }
